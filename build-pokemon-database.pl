@@ -42,6 +42,7 @@ sub decrypt_pk7 {
         substr($data, 8, 224, join('', @blocks));
     }
     return {
+        plaintext => $data,
         dex => u16($data, 0x08),
         item => u16($data, 0x0A),
         ability => ord(substr($data, 0x14, 1)),
@@ -81,7 +82,14 @@ my %form_names = (
     711=>{0=>'普通尺寸',1=>'小尺寸',2=>'大尺寸',3=>'特大尺寸'},
     741=>{0=>'熱辣熱辣風格',1=>'啪滋啪滋風格',2=>'呼拉呼拉風格',3=>'輕盈輕盈風格'},
     745=>{0=>'白晝形態',1=>'黑夜形態',2=>'黃昏形態'},746=>{0=>'單獨的樣子',1=>'魚群的樣子'},
-    774=>{7=>'流星形態（紅）',8=>'流星形態（橙）',9=>'流星形態（黃）',10=>'流星形態（綠）'},
+    774=>{
+        0=>'紅色核心',1=>'橙色核心',2=>'黃色核心',3=>'綠色核心',
+        4=>'淺藍色核心',5=>'藍色核心',6=>'紫色核心',
+        7=>'流星形態（紅色核心）',8=>'流星形態（橙色核心）',
+        9=>'流星形態（黃色核心）',10=>'流星形態（綠色核心）',
+        11=>'流星形態（淺藍色核心）',12=>'流星形態（藍色核心）',
+        13=>'流星形態（紫色核心）',
+    },
     778=>{0=>'偽裝的樣子',1=>'現形的樣子'},
     800=>{0=>'普通形態',1=>'日食形態',2=>'月食形態',3=>'究極形態'},
 );
@@ -103,6 +111,7 @@ for my $raw (@files) {
     my $bytes = <$fh>;
     close $fh;
     my $decoded = decrypt_pk7($bytes) || {};
+    my $plaintext = delete $decoded->{plaintext};
     my $dex = $decoded->{dex} || $filename_dex;
     my $form = defined $decoded->{form} ? $decoded->{form} : $filename_form;
     $mismatches++ if $dex != $filename_dex;
@@ -127,12 +136,43 @@ for my $raw (@files) {
     my $variant = $shiny ? 'shiny' : 'normal';
     my $vd = $fd->{variants}{$variant};
     $vd->{count}++;
-    if (!$vd->{sampleData}) { $vd->{sampleFile}=$path; $vd->{sampleData}=encode_base64($bytes,'') }
+    if (!$vd->{sampleData}) { $vd->{sampleFile}=$path; $vd->{sampleData}=encode_base64($plaintext || $bytes,'') }
+}
+
+my %traditional_names;
+open my $names_fh, '<:raw', 'pokeapi-species-names.csv' or die "Cannot read Traditional Chinese species names: $!";
+<$names_fh>;
+while (my $line = <$names_fh>) {
+    my ($species_id, $language_id, $name) = split /,/, decode('UTF-8', $line), 4;
+    next unless defined($language_id) && $language_id == 4 && defined($name);
+    $name =~ s/[\r\n]+\z//;
+    $traditional_names{0+$species_id} = $name;
+}
+close $names_fh;
+
+if (my $minior = $species{774}) {
+    my $template = $minior->{forms}{7} || (values %{$minior->{forms}})[0];
+    for my $form (0..13) {
+        next if $minior->{forms}{$form};
+        my %variants;
+        for my $variant (qw(normal shiny)) {
+            my $source = $template->{variants}{$variant} || {};
+            $variants{$variant} = {count=>0};
+            for my $key (qw(sampleData sampleFile)) {
+                $variants{$variant}{$key} = $source->{$key} if $source->{$key};
+            }
+        }
+        $minior->{forms}{$form} = {
+            form=>$form,
+            label=>$form_names{774}{$form},
+            variants=>\%variants,
+        };
+    }
 }
 
 my @species = map {
     my $p=$_;
-    {dex=>$p->{dex},name=>$p->{name},forms=>[map {$p->{forms}{$_}} sort {$a<=>$b} keys %{$p->{forms}}]}
+    {dex=>$p->{dex},name=>($traditional_names{$p->{dex}} // $p->{name}),forms=>[map {$p->{forms}{$_}} sort {$a<=>$b} keys %{$p->{forms}}]}
 } sort {$a->{dex}<=>$b->{dex}} values %species;
 my %version_options = map { $_ => {id=>0+$_, name=>$version_names{$_} // "版本 $_"} } sort {$a<=>$b} keys %{$options{versions}};
 sub text_table {
